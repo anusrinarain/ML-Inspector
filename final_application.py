@@ -211,7 +211,7 @@ def get_gemini_response(history, context):
             )
 
         client = genai.Client(api_key=api_key)
-        model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+        model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
         system_instruction = (
             "You are InspectorML, a senior data scientist embedded in InspectorML. "
             "Answer questions about the ML models, metrics, and simulation results. "
