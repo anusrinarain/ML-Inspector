@@ -1696,11 +1696,25 @@ if selected_page == "Simulation & Analysis":
         st.markdown("---")
         st.markdown('<div class="section-label">AI Interpretation</div>', unsafe_allow_html=True)
 
-        pred_display  = f"{pred:.2f}" if isinstance(pred, float) else str(pred)
-        saved_inputs  = st.session_state.get("_sim_inputs", inputs)
-        tgt_min_str   = float(df[target].min())
-        tgt_max_str   = float(df[target].max())
-        percentile_pos = int(((float(pred) - tgt_min_str) / (tgt_max_str - tgt_min_str) * 100)) if not is_classifier and tgt_max_str != tgt_min_str else int(risk * 100)
+        pred_display = f"{pred:.2f}" if isinstance(pred, (float, np.floating)) else str(pred)
+        saved_inputs = st.session_state.get("_sim_inputs", inputs)
+
+        # Convert safely: classification labels may be strings/StringDtype,
+        # for which pandas mean() and float(min/max) are not valid operations.
+        target_numeric = pd.to_numeric(df[target], errors="coerce").dropna()
+        if not is_classifier and not target_numeric.empty:
+            tgt_min = float(target_numeric.min())
+            tgt_max = float(target_numeric.max())
+            target_range_text = f"{tgt_min:.1f} (min) to {tgt_max:.1f} (max)"
+            target_average_text = f"{target_numeric.mean():.1f}"
+            percentile_pos = (
+                int((float(pred) - tgt_min) / (tgt_max - tgt_min) * 100)
+                if tgt_max != tgt_min else int(risk * 100)
+            )
+        else:
+            target_range_text = "not applicable for a classification target"
+            target_average_text = "not applicable for a classification target"
+            percentile_pos = int(risk * 100)
 
         # Context-aware performance descriptor
         if risk_label == "CRITICAL":
@@ -1733,8 +1747,8 @@ if selected_page == "Simulation & Analysis":
                 f"ACTUAL DATA TO USE:\n"
                 f"- Target being predicted: {target}\n"
                 f"- Predicted value: {pred_display}\n"
-                f"- Dataset range for {target}: {tgt_min_str:.1f} (min) to {tgt_max_str:.1f} (max)\n"
-                f"- Dataset average for {target}: {df[target].mean():.1f}\n"
+                f"- Dataset range for {target}: {target_range_text}\n"
+                f"- Dataset average for {target}: {target_average_text}\n"
                 f"- Outcome score (normalised 0-100%): {risk:.1%} — {perf_descriptor}\n"
                 f"- Risk level: {risk_label}\n"
                 f"- Top influencing features: {top_features_text if top_features_text else 'see feature importance chart'}\n"
