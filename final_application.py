@@ -501,46 +501,6 @@ with st.sidebar:
         </div>
         """, unsafe_allow_html=True)
 
-    # ── Session persistence ──
-    st.markdown('<div class="section-label" style="margin-top:20px;padding:0 8px;">Session</div>',
-                unsafe_allow_html=True)
-
-    meta = get_session_meta()
-    if meta:
-        st.markdown(f"""
-        <div style="background:rgba(99,179,237,0.04);border:1px solid rgba(99,179,237,0.12);
-                    border-radius:10px;padding:10px 12px;margin-bottom:8px;">
-            <div style="color:#6B8BAE;font-size:10px;text-transform:uppercase;letter-spacing:1px;margin-bottom:6px;">Last Saved</div>
-            <div style="color:#CBD5E0;font-size:11px;line-height:1.7;">
-                <div>{meta.get('rows',0):,} rows &bull; {meta.get('cols',0)} cols</div>
-                <div>Model: {meta.get('model','—')} ({meta.get('model_type','—')})</div>
-                <div>Target: {meta.get('target','—')} &bull; Score: {meta.get('score',0)}</div>
-            </div>
-        </div>
-        """, unsafe_allow_html=True)
-
-    sb1, sb2 = st.columns(2)
-    with sb1:
-        if st.button("Save session", use_container_width=True,
-                     help="Saves your dataset, trained model, and scaler to disk so you don't have to re-upload or retrain next time"):
-            if st.session_state.df_cleaned is None and st.session_state.model is None:
-                st.warning("Nothing to save yet.")
-            else:
-                result = save_session()
-                if result is True:
-                    st.success("Saved.")
-                else:
-                    st.error(f"Save failed: {result}")
-    with sb2:
-        if st.button("Load session", use_container_width=True,
-                     help="Restores your last saved dataset and trained model — no need to re-upload or retrain"):
-            ok, msg = load_session()
-            if ok:
-                st.success("Loaded.")
-                st.rerun()
-            else:
-                st.error(msg)
-
 # ─────────────────────────────────────────────────────────────
 # PAGE 1: UPLOAD & CLEAN
 # ─────────────────────────────────────────────────────────────
