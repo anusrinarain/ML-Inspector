@@ -1,7 +1,24 @@
-*.pkl
-*.pyc
+# Python
 __pycache__/
+*.py[cod]
+*.pyo
+.Python
+.venv/
+venv/
+env/
+
+# Secrets and local Streamlit configuration
 .streamlit/
-final.py
-new.py
-new_final.py
+.env
+.env.*
+
+# Local app/session artifacts
+.inspectorml_sessions/
+*.joblib
+*.pkl
+
+# Editor / OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

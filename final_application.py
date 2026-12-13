@@ -6,8 +6,6 @@ import plotly.express as px
 import plotly.graph_objects as go
 import plotly.io as pio
 import os
-import json
-import joblib
 from sklearn.model_selection import train_test_split, cross_val_score, learning_curve
 from sklearn.preprocessing import LabelEncoder, StandardScaler
 from sklearn.metrics import (
@@ -23,7 +21,8 @@ from sklearn.ensemble import (
 )
 from sklearn.svm import SVR, SVC
 from sklearn.neural_network import MLPRegressor, MLPClassifier
-import google.generativeai as genai
+from google import genai
+from google.genai import types
 
 # ─────────────────────────────────────────────────────────────
 # PAGE CONFIG & GLOBAL CSS
@@ -194,117 +193,63 @@ def apply_layout(fig):
     return fig
 
 # ─────────────────────────────────────────────────────────────
-# SESSION SAVE / LOAD  (joblib-based persistence)
-# ─────────────────────────────────────────────────────────────
-SESSION_DIR  = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".inspectorml_sessions")
-SESSION_FILE = os.path.join(SESSION_DIR, "last_session.joblib")
-META_FILE    = os.path.join(SESSION_DIR, "last_session_meta.json")
-
-os.makedirs(SESSION_DIR, exist_ok=True)
-
-def save_session():
-    """
-    Persist the current session to disk using joblib.
-    Saves: dataframe, trained model, scaler, feature names,
-           target name, model type, train score, governance results.
-    Everything needed to restore a full working session without retraining.
-    """
-    try:
-        payload = {
-            "df_cleaned":    st.session_state.df_cleaned,
-            "model":         st.session_state.model,
-            "scaler":        st.session_state.scaler,
-            "feature_names": st.session_state.feature_names,
-            "target_name":   st.session_state.target_name,
-            "model_type":    st.session_state.model_type,
-            "train_score":   st.session_state.train_score,
-            "gov_results":   st.session_state.gov_results,
-            "gov_target":    st.session_state.gov_target,
-            "gov_ptype":     st.session_state.gov_ptype,
-        }
-        joblib.dump(payload, SESSION_FILE, compress=3)
-        # Save readable metadata separately so the UI can show what's saved
-        meta = {
-            "rows":        int(st.session_state.df_cleaned.shape[0]) if st.session_state.df_cleaned is not None else 0,
-            "cols":        int(st.session_state.df_cleaned.shape[1]) if st.session_state.df_cleaned is not None else 0,
-            "model":       type(st.session_state.model).__name__ if st.session_state.model is not None else "None",
-            "target":      st.session_state.target_name or "None",
-            "score":       round(float(st.session_state.train_score), 4) if st.session_state.train_score is not None else 0,
-            "model_type":  st.session_state.model_type or "None",
-        }
-        with open(META_FILE, "w") as f:
-            json.dump(meta, f)
-        return True
-    except Exception as e:
-        return str(e)
-
-def load_session():
-    """Restore a previously saved session from disk."""
-    try:
-        if not os.path.exists(SESSION_FILE):
-            return False, "No saved session found."
-        payload = joblib.load(SESSION_FILE)
-        for key, value in payload.items():
-            st.session_state[key] = value
-        return True, "Session restored."
-    except Exception as e:
-        return False, str(e)
-
-def get_session_meta():
-    """Return saved session metadata for display, or None if nothing saved."""
-    try:
-        if not os.path.exists(META_FILE):
-            return None
-        with open(META_FILE) as f:
-            return json.load(f)
-    except Exception:
-        return None
-
-# ─────────────────────────────────────────────────────────────
 # GEMINI HELPER
 # ─────────────────────────────────────────────────────────────
 def get_gemini_response(history, context):
+    """Generate a response using the Google Gen AI SDK."""
     try:
-        api_key = st.secrets.get("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY"))
+        try:
+            api_key = st.secrets.get("GEMINI_API_KEY")
+        except Exception:
+            api_key = None
+        api_key = api_key or os.getenv("GEMINI_API_KEY")
         if not api_key:
             return (
-                "No API key found. Add GEMINI_API_KEY to `.streamlit/secrets.toml`:\n\n"
-                "```toml\nGEMINI_API_KEY = 'your_key_here'\n```\n\n"
-                "Get one free at https://aistudio.google.com/app/apikey"
+                "No API key found. Add GEMINI_API_KEY to .streamlit/secrets.toml "
+                "or your environment variables. Get a key at "
+                "https://aistudio.google.com/app/apikey"
             )
-        genai.configure(api_key=api_key)
-        model_name = "gemini-1.5-flash"
-        try:
-            for m in genai.list_models():
-                if 'generateContent' in m.supported_generation_methods and 'flash' in m.name.lower():
-                    model_name = m.name
-                    break
-        except Exception:
-            pass
-        model = genai.GenerativeModel(model_name)
-        system = (
-            "You are InspectorML, a senior data scientist embedded in InspectorML Pro.\n\n"
-            f"Current session context:\n{context}\n\n"
-            "Answer questions about this project's ML models, metrics, and simulation results. "
-            "Be specific — use numbers from the context when available. Keep answers concise and practical. "
-            "Use markdown formatting."
+
+        client = genai.Client(api_key=api_key)
+        model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+        system_instruction = (
+            "You are InspectorML, a senior data scientist embedded in InspectorML. "
+            "Answer questions about the ML models, metrics, and simulation results. "
+            "Be specific and use numbers from the context when available. "
+            "Keep answers concise and practical. Use markdown formatting.\n\n"
+            f"Current session context:\n{context}"
         )
-        gem_history = []
+
+        contents = []
         for msg in history[:-1]:
-            role = "user" if msg["role"] == "user" else "model"
-            gem_history.append({"role": role, "parts": [msg["content"]]})
-        chat = model.start_chat(history=gem_history)
-        response = chat.send_message(f"[Context]\n{system}\n\n[Question]\n{history[-1]['content']}")
-        return response.text
+            role = "user" if msg.get("role") == "user" else "model"
+            contents.append(
+                types.Content(
+                    role=role,
+                    parts=[types.Part.from_text(text=str(msg.get("content", "")))],
+                )
+            )
+        question = str(history[-1].get("content", "")) if history else ""
+        contents.append(
+            types.Content(
+                role="user",
+                parts=[types.Part.from_text(text=question)],
+            )
+        )
+        response = client.models.generate_content(
+            model=model_name,
+            contents=contents,
+            config=types.GenerateContentConfig(system_instruction=system_instruction),
+        )
+        return response.text or "Gemini returned an empty response."
     except Exception as e:
         err = str(e)
-        if "API_KEY" in err.upper() or "invalid" in err.lower():
-            return "Invalid API key. Check your Gemini key at https://aistudio.google.com/app/apikey"
-        elif "quota" in err.lower() or "429" in err:
-            return "Rate limited. Wait a moment and try again."
+        if "API_KEY" in err.upper() or "invalid" in err.lower() or "unauthorized" in err.lower():
+            return "Gemini authentication failed. Check your GEMINI_API_KEY."
+        if "quota" in err.lower() or "429" in err:
+            return "Gemini rate limit or quota reached. Wait a moment and try again."
         return f"Error calling Gemini: {err}"
 
-# ─────────────────────────────────────────────────────────────
 # GOVERNANCE SCORE ENGINE
 # ─────────────────────────────────────────────────────────────
 def compute_governance_score(accuracy, cv_std, fairness_score,
@@ -556,46 +501,6 @@ with st.sidebar:
         </div>
         """, unsafe_allow_html=True)
 
-    # ── Session persistence ──
-    st.markdown('<div class="section-label" style="margin-top:20px;padding:0 8px;">Session</div>',
-                unsafe_allow_html=True)
-
-    meta = get_session_meta()
-    if meta:
-        st.markdown(f"""
-        <div style="background:rgba(99,179,237,0.04);border:1px solid rgba(99,179,237,0.12);
-                    border-radius:10px;padding:10px 12px;margin-bottom:8px;">
-            <div style="color:#6B8BAE;font-size:10px;text-transform:uppercase;letter-spacing:1px;margin-bottom:6px;">Last Saved</div>
-            <div style="color:#CBD5E0;font-size:11px;line-height:1.7;">
-                <div>{meta.get('rows',0):,} rows &bull; {meta.get('cols',0)} cols</div>
-                <div>Model: {meta.get('model','—')} ({meta.get('model_type','—')})</div>
-                <div>Target: {meta.get('target','—')} &bull; Score: {meta.get('score',0)}</div>
-            </div>
-        </div>
-        """, unsafe_allow_html=True)
-
-    sb1, sb2 = st.columns(2)
-    with sb1:
-        if st.button("Save session", use_container_width=True,
-                     help="Saves your dataset, trained model, and scaler to disk so you don't have to re-upload or retrain next time"):
-            if st.session_state.df_cleaned is None and st.session_state.model is None:
-                st.warning("Nothing to save yet.")
-            else:
-                result = save_session()
-                if result is True:
-                    st.success("Saved.")
-                else:
-                    st.error(f"Save failed: {result}")
-    with sb2:
-        if st.button("Load session", use_container_width=True,
-                     help="Restores your last saved dataset and trained model — no need to re-upload or retrain"):
-            ok, msg = load_session()
-            if ok:
-                st.success("Loaded.")
-                st.rerun()
-            else:
-                st.error(msg)
-
 # ─────────────────────────────────────────────────────────────
 # PAGE 1: UPLOAD & CLEAN
 # ─────────────────────────────────────────────────────────────
@@ -626,14 +531,30 @@ if selected_page == "Upload & Clean":
             if st.button("Auto-clean missing values", use_container_width=True):
                 df_temp = df.copy()
                 for col in df_temp.columns:
-                    if df_temp[col].dtype == 'object':
-                        df_temp[col] = df_temp[col].fillna(
-                            df_temp[col].mode()[0] if not df_temp[col].mode().empty else "Unknown"
-                        )
+                    series = df_temp[col]
+
+                    # Use the mean only for genuinely numeric columns.
+                    # Pandas 3.x may infer text columns as StringDtype rather
+                    # than object, so checking dtype == 'object' is not enough.
+                    if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
+                        fill_value = series.mean()
+                        if pd.notna(fill_value):
+                            df_temp[col] = series.fillna(fill_value)
                     else:
-                        df_temp[col] = df_temp[col].fillna(df_temp[col].mean())
+                        # For text, categorical, boolean, and datetime columns,
+                        # use the most frequent existing value when available.
+                        modes = series.mode(dropna=True)
+                        if not modes.empty:
+                            df_temp[col] = series.fillna(modes.iloc[0])
+                        elif pd.api.types.is_string_dtype(series) or series.dtype == object:
+                            df_temp[col] = series.fillna("Unknown")
+
+                remaining_missing = int(df_temp.isnull().sum().sum())
+                filled_count = int(df.isnull().sum().sum()) - remaining_missing
                 st.session_state.df_cleaned = df_temp
-                st.success(f"Filled {df.isnull().sum().sum()} missing values.")
+                st.success(f"Filled {filled_count} missing values.")
+                if remaining_missing:
+                    st.info(f"{remaining_missing} missing values remain in columns with no available fill value.")
                 st.rerun()
         with c2:
             if st.button("Reset to original", use_container_width=True):
@@ -1775,11 +1696,25 @@ if selected_page == "Simulation & Analysis":
         st.markdown("---")
         st.markdown('<div class="section-label">AI Interpretation</div>', unsafe_allow_html=True)
 
-        pred_display  = f"{pred:.2f}" if isinstance(pred, float) else str(pred)
-        saved_inputs  = st.session_state.get("_sim_inputs", inputs)
-        tgt_min_str   = float(df[target].min())
-        tgt_max_str   = float(df[target].max())
-        percentile_pos = int(((float(pred) - tgt_min_str) / (tgt_max_str - tgt_min_str) * 100)) if not is_classifier and tgt_max_str != tgt_min_str else int(risk * 100)
+        pred_display = f"{pred:.2f}" if isinstance(pred, (float, np.floating)) else str(pred)
+        saved_inputs = st.session_state.get("_sim_inputs", inputs)
+
+        # Convert safely: classification labels may be strings/StringDtype,
+        # for which pandas mean() and float(min/max) are not valid operations.
+        target_numeric = pd.to_numeric(df[target], errors="coerce").dropna()
+        if not is_classifier and not target_numeric.empty:
+            tgt_min = float(target_numeric.min())
+            tgt_max = float(target_numeric.max())
+            target_range_text = f"{tgt_min:.1f} (min) to {tgt_max:.1f} (max)"
+            target_average_text = f"{target_numeric.mean():.1f}"
+            percentile_pos = (
+                int((float(pred) - tgt_min) / (tgt_max - tgt_min) * 100)
+                if tgt_max != tgt_min else int(risk * 100)
+            )
+        else:
+            target_range_text = "not applicable for a classification target"
+            target_average_text = "not applicable for a classification target"
+            percentile_pos = int(risk * 100)
 
         # Context-aware performance descriptor
         if risk_label == "CRITICAL":
@@ -1812,8 +1747,8 @@ if selected_page == "Simulation & Analysis":
                 f"ACTUAL DATA TO USE:\n"
                 f"- Target being predicted: {target}\n"
                 f"- Predicted value: {pred_display}\n"
-                f"- Dataset range for {target}: {tgt_min_str:.1f} (min) to {tgt_max_str:.1f} (max)\n"
-                f"- Dataset average for {target}: {df[target].mean():.1f}\n"
+                f"- Dataset range for {target}: {target_range_text}\n"
+                f"- Dataset average for {target}: {target_average_text}\n"
                 f"- Outcome score (normalised 0-100%): {risk:.1%} — {perf_descriptor}\n"
                 f"- Risk level: {risk_label}\n"
                 f"- Top influencing features: {top_features_text if top_features_text else 'see feature importance chart'}\n"
