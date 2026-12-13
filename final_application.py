@@ -6,8 +6,6 @@ import plotly.express as px
 import plotly.graph_objects as go
 import plotly.io as pio
 import os
-import json
-import joblib
 from sklearn.model_selection import train_test_split, cross_val_score, learning_curve
 from sklearn.preprocessing import LabelEncoder, StandardScaler
 from sklearn.metrics import (
@@ -23,7 +21,8 @@ from sklearn.ensemble import (
 )
 from sklearn.svm import SVR, SVC
 from sklearn.neural_network import MLPRegressor, MLPClassifier
-import google.generativeai as genai
+from google import genai
+from google.genai import types
 
 # ─────────────────────────────────────────────────────────────
 # PAGE CONFIG & GLOBAL CSS
@@ -194,117 +193,63 @@ def apply_layout(fig):
     return fig
 
 # ─────────────────────────────────────────────────────────────
-# SESSION SAVE / LOAD  (joblib-based persistence)
-# ─────────────────────────────────────────────────────────────
-SESSION_DIR  = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".inspectorml_sessions")
-SESSION_FILE = os.path.join(SESSION_DIR, "last_session.joblib")
-META_FILE    = os.path.join(SESSION_DIR, "last_session_meta.json")
-
-os.makedirs(SESSION_DIR, exist_ok=True)
-
-def save_session():
-    """
-    Persist the current session to disk using joblib.
-    Saves: dataframe, trained model, scaler, feature names,
-           target name, model type, train score, governance results.
-    Everything needed to restore a full working session without retraining.
-    """
-    try:
-        payload = {
-            "df_cleaned":    st.session_state.df_cleaned,
-            "model":         st.session_state.model,
-            "scaler":        st.session_state.scaler,
-            "feature_names": st.session_state.feature_names,
-            "target_name":   st.session_state.target_name,
-            "model_type":    st.session_state.model_type,
-            "train_score":   st.session_state.train_score,
-            "gov_results":   st.session_state.gov_results,
-            "gov_target":    st.session_state.gov_target,
-            "gov_ptype":     st.session_state.gov_ptype,
-        }
-        joblib.dump(payload, SESSION_FILE, compress=3)
-        # Save readable metadata separately so the UI can show what's saved
-        meta = {
-            "rows":        int(st.session_state.df_cleaned.shape[0]) if st.session_state.df_cleaned is not None else 0,
-            "cols":        int(st.session_state.df_cleaned.shape[1]) if st.session_state.df_cleaned is not None else 0,
-            "model":       type(st.session_state.model).__name__ if st.session_state.model is not None else "None",
-            "target":      st.session_state.target_name or "None",
-            "score":       round(float(st.session_state.train_score), 4) if st.session_state.train_score is not None else 0,
-            "model_type":  st.session_state.model_type or "None",
-        }
-        with open(META_FILE, "w") as f:
-            json.dump(meta, f)
-        return True
-    except Exception as e:
-        return str(e)
-
-def load_session():
-    """Restore a previously saved session from disk."""
-    try:
-        if not os.path.exists(SESSION_FILE):
-            return False, "No saved session found."
-        payload = joblib.load(SESSION_FILE)
-        for key, value in payload.items():
-            st.session_state[key] = value
-        return True, "Session restored."
-    except Exception as e:
-        return False, str(e)
-
-def get_session_meta():
-    """Return saved session metadata for display, or None if nothing saved."""
-    try:
-        if not os.path.exists(META_FILE):
-            return None
-        with open(META_FILE) as f:
-            return json.load(f)
-    except Exception:
-        return None
-
-# ─────────────────────────────────────────────────────────────
 # GEMINI HELPER
 # ─────────────────────────────────────────────────────────────
 def get_gemini_response(history, context):
+    """Generate a response using the Google Gen AI SDK."""
     try:
-        api_key = st.secrets.get("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY"))
+        try:
+            api_key = st.secrets.get("GEMINI_API_KEY")
+        except Exception:
+            api_key = None
+        api_key = api_key or os.getenv("GEMINI_API_KEY")
         if not api_key:
             return (
-                "No API key found. Add GEMINI_API_KEY to `.streamlit/secrets.toml`:\n\n"
-                "```toml\nGEMINI_API_KEY = 'your_key_here'\n```\n\n"
-                "Get one free at https://aistudio.google.com/app/apikey"
+                "No API key found. Add GEMINI_API_KEY to .streamlit/secrets.toml "
+                "or your environment variables. Get a key at "
+                "https://aistudio.google.com/app/apikey"
             )
-        genai.configure(api_key=api_key)
-        model_name = "gemini-1.5-flash"
-        try:
-            for m in genai.list_models():
-                if 'generateContent' in m.supported_generation_methods and 'flash' in m.name.lower():
-                    model_name = m.name
-                    break
-        except Exception:
-            pass
-        model = genai.GenerativeModel(model_name)
-        system = (
-            "You are InspectorML, a senior data scientist embedded in InspectorML Pro.\n\n"
-            f"Current session context:\n{context}\n\n"
-            "Answer questions about this project's ML models, metrics, and simulation results. "
-            "Be specific — use numbers from the context when available. Keep answers concise and practical. "
-            "Use markdown formatting."
+
+        client = genai.Client(api_key=api_key)
+        model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+        system_instruction = (
+            "You are InspectorML, a senior data scientist embedded in InspectorML. "
+            "Answer questions about the ML models, metrics, and simulation results. "
+            "Be specific and use numbers from the context when available. "
+            "Keep answers concise and practical. Use markdown formatting.\n\n"
+            f"Current session context:\n{context}"
         )
-        gem_history = []
+
+        contents = []
         for msg in history[:-1]:
-            role = "user" if msg["role"] == "user" else "model"
-            gem_history.append({"role": role, "parts": [msg["content"]]})
-        chat = model.start_chat(history=gem_history)
-        response = chat.send_message(f"[Context]\n{system}\n\n[Question]\n{history[-1]['content']}")
-        return response.text
+            role = "user" if msg.get("role") == "user" else "model"
+            contents.append(
+                types.Content(
+                    role=role,
+                    parts=[types.Part.from_text(text=str(msg.get("content", "")))],
+                )
+            )
+        question = str(history[-1].get("content", "")) if history else ""
+        contents.append(
+            types.Content(
+                role="user",
+                parts=[types.Part.from_text(text=question)],
+            )
+        )
+        response = client.models.generate_content(
+            model=model_name,
+            contents=contents,
+            config=types.GenerateContentConfig(system_instruction=system_instruction),
+        )
+        return response.text or "Gemini returned an empty response."
     except Exception as e:
         err = str(e)
-        if "API_KEY" in err.upper() or "invalid" in err.lower():
-            return "Invalid API key. Check your Gemini key at https://aistudio.google.com/app/apikey"
-        elif "quota" in err.lower() or "429" in err:
-            return "Rate limited. Wait a moment and try again."
+        if "API_KEY" in err.upper() or "invalid" in err.lower() or "unauthorized" in err.lower():
+            return "Gemini authentication failed. Check your GEMINI_API_KEY."
+        if "quota" in err.lower() or "429" in err:
+            return "Gemini rate limit or quota reached. Wait a moment and try again."
         return f"Error calling Gemini: {err}"
 
-# ─────────────────────────────────────────────────────────────
 # GOVERNANCE SCORE ENGINE
 # ─────────────────────────────────────────────────────────────
 def compute_governance_score(accuracy, cv_std, fairness_score,
