@@ -531,14 +531,30 @@ if selected_page == "Upload & Clean":
             if st.button("Auto-clean missing values", use_container_width=True):
                 df_temp = df.copy()
                 for col in df_temp.columns:
-                    if df_temp[col].dtype == 'object':
-                        df_temp[col] = df_temp[col].fillna(
-                            df_temp[col].mode()[0] if not df_temp[col].mode().empty else "Unknown"
-                        )
+                    series = df_temp[col]
+
+                    # Use the mean only for genuinely numeric columns.
+                    # Pandas 3.x may infer text columns as StringDtype rather
+                    # than object, so checking dtype == 'object' is not enough.
+                    if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
+                        fill_value = series.mean()
+                        if pd.notna(fill_value):
+                            df_temp[col] = series.fillna(fill_value)
                     else:
-                        df_temp[col] = df_temp[col].fillna(df_temp[col].mean())
+                        # For text, categorical, boolean, and datetime columns,
+                        # use the most frequent existing value when available.
+                        modes = series.mode(dropna=True)
+                        if not modes.empty:
+                            df_temp[col] = series.fillna(modes.iloc[0])
+                        elif pd.api.types.is_string_dtype(series) or series.dtype == object:
+                            df_temp[col] = series.fillna("Unknown")
+
+                remaining_missing = int(df_temp.isnull().sum().sum())
+                filled_count = int(df.isnull().sum().sum()) - remaining_missing
                 st.session_state.df_cleaned = df_temp
-                st.success(f"Filled {df.isnull().sum().sum()} missing values.")
+                st.success(f"Filled {filled_count} missing values.")
+                if remaining_missing:
+                    st.info(f"{remaining_missing} missing values remain in columns with no available fill value.")
                 st.rerun()
         with c2:
             if st.button("Reset to original", use_container_width=True):
